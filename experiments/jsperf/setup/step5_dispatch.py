@@ -25,8 +25,9 @@ Step 4 までの成功タグ (node_success / npm_success / playwright_success) �
 - `program`: step1 の program_<i>.js の内容 (無加工)
 - `html`: step1 の page_html.html の内容 (無ければ空文字)
 - `inline_scripts`, `setup`, `test_code`, `teardown`: program を構成する分離版の各部
-  (`inline_scripts` はインライン script を改行で結合した文字列。空白のみでない部分を
-  この順に改行で結合し末尾に改行を付けたものが `program` と一致する)
+  (`setup` / `test_code` / `teardown` は元データの値。`inline_scripts` は step1 program から
+  それら 3 部の結合を末尾一致で除いた残り。空白のみでない部分をこの順に改行で結合し
+  末尾に改行を付けたものが `program` と一致する)
 
 `program` と `html` (npm は `require_block` も) から step6_harness.py と同一形式の計測
 ハーネスを組み立てられる。
@@ -35,7 +36,7 @@ Step 4 までの成功タグ (node_success / npm_success / playwright_success) �
 - `outputs/jsperf/setup/step4/tags.jsonl` (全ベンチマークの成功タグ)
 - `outputs/jsperf/setup/step1/benchmark/<slug_id>/(program_<i>.js, page_html.html)`
 - `outputs/jsperf/setup/step3/benchmark/<slug_id>/program_<i>.js` (npm 振り分け時のみ)
-- `data/processed/benchmarks_latest_revision.json` (分離版の取得元。slug_id = 配列インデックス)
+- `data/processed/benchmarks_latest_revision.json` (setup / test_code / teardown の取得元。slug_id = 配列インデックス)
 
 出力: `outputs/jsperf/setup/step5/`
 - `node_programs.jsonl`: Node 計測対象プログラム (env = "node" / "npm")
@@ -55,7 +56,6 @@ from pathlib import Path
 
 import hayalab
 from hayalab.config import PathConfig
-from hayalab.jsperf.preparation import extract_inline_scripts
 
 
 # --- Helpers (per-test 処理) ----------------------------------------
@@ -74,20 +74,33 @@ def _extract_require_block(step3_text: str, step1_text: str) -> str | None:
     return None
 
 
-def _join_program_parts(inline_scripts: str, setup: str, test_code: str, teardown: str) -> str:
-    """分離版の各部を step1 と同一の規則で結合する (program との一致検証用).
+def _split_inline_scripts(program: str, setup: str, test_code: str, teardown: str) -> str | None:
+    """step1 program から setup / test_code / teardown の結合部を末尾一致で除き inline_scripts を得る.
+
+    step1 の program は「inline_scripts, setup, test_code, teardown のうち空白のみでない部分を
+    改行で結合し末尾に改行を付けたもの」であるため、後ろ 3 部の結合を末尾から取り除いた残りが
+    inline_scripts になる。
 
     Args:
-        inline_scripts: インライン script を改行で結合した文字列.
+        program: step1 の program_<i>.js の内容 (空白のみでないこと).
         setup: ベンチマークの setup.
         test_code: test の code.
         teardown: ベンチマークの teardown.
 
     Returns:
-        空白のみでない部分を改行で結合し、1 つ以上あれば末尾に改行を付けた文字列.
+        inline_scripts 文字列 (無ければ空文字)。program が上記の構成に合致しない場合は None.
     """
-    segments = [s for s in (inline_scripts, setup, test_code, teardown) if s.strip()]
-    return "\n".join(segments) + ("\n" if segments else "")
+    tail_segments = [s for s in (setup, test_code, teardown) if s.strip()]
+    if not tail_segments:
+        inline_scripts = program[:-1] if program.endswith("\n") else None
+        return inline_scripts if inline_scripts is not None and inline_scripts.strip() else None
+    tail = "\n".join(tail_segments) + "\n"
+    if program == tail:
+        return ""
+    if program.endswith("\n" + tail):
+        inline_scripts = program[: len(program) - len(tail) - 1]
+        return inline_scripts if inline_scripts.strip() else None
+    return None
 
 
 # --- Main flow -----------------------------------------------------
@@ -160,7 +173,6 @@ if __name__ == "__main__":
             raw_tests: list[dict] = raw.get("tests") or []
             if raw["slug"] != slug or len(raw_tests) != len(tests):
                 raise SystemExit(f"raw benchmark mismatch at {slug_id}: tags=({slug!r}, {len(tests)} tests) raw=({raw['slug']!r}, {len(raw_tests)} tests)")
-            inline_scripts = "\n".join(extract_inline_scripts(raw.get("preparation_html") or ""))
             setup: str = raw.get("setup") or ""
             teardown: str = raw.get("teardown") or ""
 
@@ -186,8 +198,9 @@ if __name__ == "__main__":
                     continue
 
                 test_code: str = raw_tests[test_idx].get("code") or ""
-                if _join_program_parts(inline_scripts, setup, test_code, teardown) != program:
-                    raise SystemExit(f"separated parts do not reproduce step1 program: {slug_id}/program_{test_idx}.js")
+                inline_scripts = _split_inline_scripts(program, setup, test_code, teardown)
+                if inline_scripts is None:
+                    raise SystemExit(f"step1 program does not end with raw setup/test/teardown: {slug_id}/program_{test_idx}.js")
 
                 require_block = ""
                 if env == "npm":
