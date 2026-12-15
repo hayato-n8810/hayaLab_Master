@@ -2,14 +2,14 @@
 # npm 版ハーネスの require 依存はビルド時に /opt/npm へインストールし (バインドマウント外)、
 # NODE_PATH でそこを参照する。 実行時は measure/Node が ro バインドされてもこの node_modules
 # はイメージ側にそのまま残る。
-# Node.js v24 系（LTS）
+# Node.js v26 系（v8.getHeapStatistics().total_allocated_bytes は Node >= 25.2）
 # Python v3.14（LTS）
 
 FROM python:3.14-slim
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl gnupg ca-certificates && \
-    curl -fsSL https://deb.nodesource.com/setup_24.x | bash - && \
+    curl -fsSL https://deb.nodesource.com/setup_26.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 

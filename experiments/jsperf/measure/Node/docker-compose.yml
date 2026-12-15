@@ -1,17 +1,20 @@
-# Node 実行時間計測コンテナ (最小マウント + ベンチ単位シャード並列)
+# Node 実行時間・割り当て量計測コンテナ (最小マウント + ベンチ単位シャード並列)
 # 計測に必要なパスのみを /workspace 配下へ同一相対構造でバインドし、
 # 無関係なツリー (.git / 他の data・outputs / 他 experiments) からの干渉を避ける。
-# 入力の measure ディレクトリは、各ハーネスが result.json を書き出すため rw。
+# 入力は step5 の JSONL (ro)。計測用ハーネスは decide_batch_size.py が data/jsPerf/Node/harness (rw) へ書き出す。
 #
 # 16 シャードを別々の物理コアに pin して擬似並列で計測する (各ソケット 8 シャード)。同一ベンチ
-# (ペア) は同一シャードに割り当てられる (run_measure.py --shard i --num-shards 16)。
-# この機の構成: 物理 24 コア (12 コア x 2 ソケット / NUMA 2 ノード)、HT 有効 48 論理。
+# (ペア) は同一シャードに割り当てられる (<script> --shard i --num-shards 16)。
+# NODE_SCRIPT で各シャードが実行するスクリプトを選ぶ (run_calibration.py / run_measure.py。既定は run_measure.py)。
+# run.sh は detect_cpu_topology.py の結果を同じディレクトリの .env に書き、NODE_SHARD*_CPUS を上書きする。
+# 下の既定値の構成: 物理 24 コア (12 コア x 2 ソケット / NUMA 2 ノード)、HT 有効 48 論理。
 #   物理コア i = 論理 {i, i+24}。 NUMA0=物理0-11、NUMA1=物理12-23。
 # 各シャードに 1 物理コア (両 HT 論理) を専有させ、ソケットを跨がない (メモリ局所性は first-touch)。
 # 各ソケット物理 12 コア中 8 コアを使用し、残り 4 コアは OS/Docker/親プロセス用に予約。
 #
-# NODE_MEASURE_ARGS で run_measure.py への追加引数を全シャードに渡す
-# (例: NODE_MEASURE_ARGS="--resume --redo-status error" で未完了分と error レコードのみ再計測)。
+# NODE_MEASURE_ARGS でスクリプトへの追加引数を全シャードに渡す
+# (例: NODE_MEASURE_ARGS="--resume --redo-status error" で未完了分と error のみ再計測)。
+# NODE_PROGRAMS_JSONL / NODE_OUT_DIR / NODE_HARNESS_DIR でホスト側の入力 JSONL・出力・ハーネスの置き場を差し替えられる。
 x-node-base: &node-base
   build:
     context: .
@@ -32,10 +35,12 @@ x-node-base: &node-base
     - ../../../../.python-version:/workspace/.python-version:ro
     # 実行スクリプト (node_modules はイメージ側 /opt/npm にあるためここには不要)
     - ../../../../experiments/jsperf/measure/Node:/workspace/experiments/jsperf/measure/Node:ro
-    # 入力 (measure ハーネス) + result.json 書き出し
-    - ../../../../data/jsPerf/Node/measure:/workspace/data/jsPerf/Node/measure:rw
-    # 集約結果の出力
-    - ../../../../outputs/jsperf/measure/Node:/workspace/outputs/jsperf/measure/Node:rw
+    # 入力 (step5 の Node 計測対象プログラム)
+    - ${NODE_PROGRAMS_JSONL:-../../../../outputs/jsperf/setup/step5/node_programs.jsonl}:/workspace/outputs/jsperf/setup/step5/node_programs.jsonl:ro
+    # 計測用ハーネス (共通のバッチサイズを埋め込んだ .time.js / .mem.js) の置き場
+    - ${NODE_HARNESS_DIR:-../../../../data/jsPerf/Node/harness}:/workspace/data/jsPerf/Node/harness:rw
+    # calibration / batch_plan / results の出力
+    - ${NODE_OUT_DIR:-../../../../outputs/jsperf/measure/Node}:/workspace/outputs/jsperf/measure/Node:rw
 
 services:
   # --- NUMA0 (物理コア 0-7) ---
@@ -43,80 +48,80 @@ services:
     <<: *node-base
     container_name: jsperf-measure-node-0
     cpuset: "${NODE_SHARD0_CPUS:-0,24}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 0 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 0 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard1:
     <<: *node-base
     container_name: jsperf-measure-node-1
     cpuset: "${NODE_SHARD1_CPUS:-1,25}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 1 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 1 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard2:
     <<: *node-base
     container_name: jsperf-measure-node-2
     cpuset: "${NODE_SHARD2_CPUS:-2,26}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 2 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 2 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard3:
     <<: *node-base
     container_name: jsperf-measure-node-3
     cpuset: "${NODE_SHARD3_CPUS:-3,27}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 3 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 3 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard4:
     <<: *node-base
     container_name: jsperf-measure-node-4
     cpuset: "${NODE_SHARD4_CPUS:-4,28}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 4 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 4 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard5:
     <<: *node-base
     container_name: jsperf-measure-node-5
     cpuset: "${NODE_SHARD5_CPUS:-5,29}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 5 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 5 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard6:
     <<: *node-base
     container_name: jsperf-measure-node-6
     cpuset: "${NODE_SHARD6_CPUS:-6,30}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 6 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 6 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard7:
     <<: *node-base
     container_name: jsperf-measure-node-7
     cpuset: "${NODE_SHARD7_CPUS:-7,31}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 7 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 7 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   # --- NUMA1 (物理コア 12-19) ---
   bench-node-shard8:
     <<: *node-base
     container_name: jsperf-measure-node-8
     cpuset: "${NODE_SHARD8_CPUS:-12,36}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 8 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 8 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard9:
     <<: *node-base
     container_name: jsperf-measure-node-9
     cpuset: "${NODE_SHARD9_CPUS:-13,37}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 9 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 9 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard10:
     <<: *node-base
     container_name: jsperf-measure-node-10
     cpuset: "${NODE_SHARD10_CPUS:-14,38}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 10 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 10 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard11:
     <<: *node-base
     container_name: jsperf-measure-node-11
     cpuset: "${NODE_SHARD11_CPUS:-15,39}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 11 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 11 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard12:
     <<: *node-base
     container_name: jsperf-measure-node-12
     cpuset: "${NODE_SHARD12_CPUS:-16,40}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 12 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 12 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard13:
     <<: *node-base
     container_name: jsperf-measure-node-13
     cpuset: "${NODE_SHARD13_CPUS:-17,41}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 13 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 13 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard14:
     <<: *node-base
     container_name: jsperf-measure-node-14
     cpuset: "${NODE_SHARD14_CPUS:-18,42}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 14 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 14 --num-shards 16 ${NODE_MEASURE_ARGS:-}
   bench-node-shard15:
     <<: *node-base
     container_name: jsperf-measure-node-15
     cpuset: "${NODE_SHARD15_CPUS:-19,43}"
-    command: uv run python experiments/jsperf/measure/Node/run_measure.py --shard 15 --num-shards 16 ${NODE_MEASURE_ARGS:-}
+    command: uv run python experiments/jsperf/measure/Node/${NODE_SCRIPT:-run_measure.py} --shard 15 --num-shards 16 ${NODE_MEASURE_ARGS:-}
