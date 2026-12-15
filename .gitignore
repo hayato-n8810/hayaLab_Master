@@ -3,6 +3,7 @@
 .github/
 .claude/
 .vscode/
+*.env
 
 # Python-generated files
 __pycache__/
